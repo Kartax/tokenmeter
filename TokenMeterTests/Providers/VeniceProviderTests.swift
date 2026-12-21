@@ -63,6 +63,32 @@ final class VeniceProviderTests: XCTestCase {
         XCTAssertEqual(reading.quotas.map(\.limitReached), [true])
         XCTAssertEqual(reading.credits.map(\.isMain), [false, false, true])
         XCTAssertEqual(reading.credits.last?.remaining, Decimal(string: "12.5"))
+        XCTAssertEqual(reading.credits.map(\.blocksUsage), [nil, nil, nil])
+    }
+
+    func testZeroCreditBalanceBlocksOnlyWhenProviderCannotConsume() async throws {
+        let cases: [(String, Bool?)] = [("false", true), ("true", nil), ("null", nil)]
+        for (canConsume, blocksUsage) in cases {
+            let reading = try await read(["GET /api/v1/billing/balance": .json("""
+                {"canConsume":\(canConsume),"consumptionCurrency":"USD","balances":{"usd":0,"bundledCredits":0}}
+                """)]).get()
+
+            XCTAssertEqual(reading.credits.map(\.id), ["bundled", "usd"])
+            XCTAssertEqual(reading.credits.map(\.blocksUsage), [nil, blocksUsage])
+        }
+    }
+
+    func testBlockedAccountExposesNullUSDBalanceAsZero() async throws {
+        let reading = try await read(["GET /api/v1/billing/balance": .json("""
+            {"canConsume":false,"consumptionCurrency":null,
+             "balances":{"diem":null,"usd":null,"bundledCredits":null,"earnedCredits":null}}
+            """)]).get()
+
+        XCTAssertEqual(reading.credits, [
+            CreditBalance(id: "usd", title: "USD credits", remaining: 0,
+                          allowance: nil, currency: "USD", renewsAt: nil, isMain: true,
+                          blocksUsage: true),
+        ])
     }
 
     func testUSDBalanceIsMainWithoutDIEM() async throws {

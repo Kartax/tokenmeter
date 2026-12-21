@@ -188,12 +188,17 @@ struct GeminiProvider: Provider {
             case 200..<300:
                 guard let body = try? JSONDecoder().decode(RefreshResponse.self, from: data),
                       let accessToken = body.accessToken, !accessToken.isEmpty else {
-                    return .failure(.loginExpired(hint: Self.loginHint))
+                    return .failure(.unavailable("Unexpected response"))
                 }
                 return .success(accessToken)
-            case 400, 401, 403:
-                // `invalid_grant` and friends: the stored login can no longer be refreshed.
+            case 401:
                 return .failure(.loginExpired(hint: Self.loginHint))
+            case 400, 403:
+                let code = HTTP.errorCode(data)
+                if code == "invalid_grant" || code == "invalid_client" {
+                    return .failure(.loginExpired(hint: Self.loginHint))
+                }
+                return .failure(.unavailable(HTTP.statusMessage(response.statusCode)))
             case 429:
                 return .failure(.rateLimited(retryAfter: HTTP.retryAfter(response, now: now)))
             default:

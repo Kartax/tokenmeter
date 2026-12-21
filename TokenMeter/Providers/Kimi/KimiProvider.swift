@@ -158,7 +158,7 @@ struct KimiProvider: Provider {
                 guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let accessToken = (object["access_token"] as? String)?
                         .trimmingCharacters(in: .whitespacesAndNewlines), !accessToken.isEmpty else {
-                    return .failure(.loginExpired(hint: Self.loginHint))
+                    return .failure(.unavailable("Unexpected response"))
                 }
                 let rotatedRefresh = (object["refresh_token"] as? String)
                     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -168,11 +168,14 @@ struct KimiProvider: Provider {
                     accessToken: accessToken,
                     refreshToken: rotatedRefresh ?? refreshToken,
                     expiresAt: expiresAt))
+            case 401, 403:
+                return .failure(.loginExpired(hint: Self.loginHint))
+            case 400 where HTTP.errorCode(data) == "invalid_grant":
+                return .failure(.loginExpired(hint: Self.loginHint))
             case 429:
                 return .failure(.rateLimited(retryAfter: HTTP.retryAfter(response, now: now)))
             default:
-                // A rejected grant (invalid/revoked refresh token) means the local login is stale.
-                return .failure(.loginExpired(hint: Self.loginHint))
+                return .failure(.unavailable(HTTP.statusMessage(response.statusCode)))
             }
         }
     }

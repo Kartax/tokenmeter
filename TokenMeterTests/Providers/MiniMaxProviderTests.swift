@@ -152,6 +152,14 @@ final class MiniMaxProviderTests: XCTestCase {
         XCTAssertEqual(result, .failure(.unavailable("system error")))
     }
 
+    func testAuthenticationServiceOutageDoesNotRequireLogin() async {
+        let result = await read([
+            path: .json(#"{"base_resp":{"status_code":1033,"status_msg":"Authentication service unavailable"}}"#),
+        ])
+
+        XCTAssertEqual(result, .failure(.unavailable("Authentication service unavailable")))
+    }
+
     func testMalformedBodyIsUnexpectedResponse() async {
         let result = await read([path: .json("{")])
 

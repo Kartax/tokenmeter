@@ -48,6 +48,12 @@ struct ZaiProvider: Provider {
                     return .failure(.unavailable("Unexpected response"))
                 }
                 // z.ai answers HTTP 200 with `code`/`success` describing a rejected request.
+                switch body.code {
+                case 401, 1000, 1001, 1003:
+                    return .failure(.loginExpired(hint: Self.loginHint))
+                default:
+                    break
+                }
                 if body.success == false || (body.code != nil && body.code != 200) {
                     let message = body.msg?.trimmingCharacters(in: .whitespacesAndNewlines)
                     if let message, !message.isEmpty { return .failure(.unavailable(message)) }

@@ -173,11 +173,31 @@ final class KimiProviderTests: XCTestCase {
                                        expiresAt: now.addingTimeInterval(-10).timeIntervalSince1970)
         let result = await KimiProvider().read(
             account: account, credentials: expiring,
-            session: HTTPStub.session(["POST /api/oauth/token": .status(400)]), now: now)
+            session: HTTPStub.session([
+                "POST /api/oauth/token": .json(#"{"error":"invalid_grant"}"#, status: 400),
+            ]), now: now)
 
         XCTAssertEqual(result.outcome, .failure(.loginExpired(hint: "Run `kimi login`")))
         XCTAssertNil(result.rotatedCredentials)
         XCTAssertEqual(HTTPStub.requests.count, 1)
+    }
+
+    func testUnconfirmedRefreshFailuresDoNotRequireLogin() async {
+        let expiring = KimiCredentials(accessToken: "test-expired-token",
+                                       refreshToken: "test-refresh-token",
+                                       expiresAt: now.addingTimeInterval(-10).timeIntervalSince1970)
+        let cases: [(HTTPStub.Response, ReadingFailure)] = [
+            (.status(503), .unavailable("Server returned 503")),
+            (.json(#"{"error":"invalid_request"}"#, status: 400), .unavailable("Server returned 400")),
+            (.json(#"{}"#), .unavailable("Unexpected response")),
+            (.status(429, headers: ["Retry-After": "42"]), .rateLimited(retryAfter: 42)),
+        ]
+        for (response, failure) in cases {
+            let result = await KimiProvider().read(
+                account: account, credentials: expiring,
+                session: HTTPStub.session(["POST /api/oauth/token": response]), now: now)
+            XCTAssertEqual(result.outcome, .failure(failure))
+        }
     }
 
     func testExpiredTokenWithoutRefreshTokenIsLoginExpired() async {

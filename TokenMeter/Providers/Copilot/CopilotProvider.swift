@@ -218,9 +218,11 @@ struct CopilotProvider: Provider {
         var percent_remaining: Double?
         var credits_used: Double?
         var unlimited: Bool?
+        var overage_permitted: Bool?
 
         private enum CodingKeys: String, CodingKey {
             case entitlement, remaining, quota_remaining, percent_remaining, credits_used, unlimited
+            case overage_permitted
         }
 
         init(from decoder: Decoder) throws {
@@ -231,6 +233,7 @@ struct CopilotProvider: Provider {
             percent_remaining = (try? c.decodeIfPresent(FlexibleNumber.self, forKey: .percent_remaining))?.value
             credits_used = (try? c.decodeIfPresent(FlexibleNumber.self, forKey: .credits_used))?.value
             unlimited = try? c.decodeIfPresent(Bool.self, forKey: .unlimited)
+            overage_permitted = try? c.decodeIfPresent(Bool.self, forKey: .overage_permitted)
         }
 
         /// The monthly AI-credit balance, or nil for an unlimited/placeholder bucket.
@@ -251,7 +254,8 @@ struct CopilotProvider: Provider {
             }
             return CreditBalance(id: "credits", title: "Credits", remaining: decimal(remaining),
                                  allowance: decimal(entitlement), currency: CreditBalance.creditsUnit,
-                                 renewsAt: renewsAt, isMain: true)
+                                 renewsAt: renewsAt, isMain: true,
+                                 blocksUsage: remaining <= 0 && overage_permitted == false ? true : nil)
         }
     }
 

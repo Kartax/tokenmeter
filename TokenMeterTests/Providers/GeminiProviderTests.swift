@@ -147,6 +147,20 @@ final class GeminiProviderTests: XCTestCase {
         XCTAssertEqual(HTTPStub.requests.count, 1)
     }
 
+    func testUnconfirmedRefreshFailuresDoNotRequireLogin() async {
+        let credentials = GeminiCredentials(accessToken: "", refreshToken: "test-refresh-token",
+                                             clientID: "file-client-id", clientSecret: "file-client-secret")
+        let cases: [(HTTPStub.Response, ReadingFailure)] = [
+            (.json(#"{"error":"invalid_request"}"#, status: 400), .unavailable("Server returned 400")),
+            (.status(403), .unavailable("Server returned 403")),
+            (.json(#"{}"#), .unavailable("Unexpected response")),
+        ]
+        for (response, failure) in cases {
+            let result = await read([tokenRoute: response], credentials: credentials)
+            XCTAssertEqual(result, .failure(failure))
+        }
+    }
+
     func testMissingRefreshTokenAndNoAccessTokenIsLoginExpired() async {
         let result = await read([:], credentials: GeminiCredentials(accessToken: ""))
 

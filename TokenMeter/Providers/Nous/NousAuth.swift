@@ -40,16 +40,17 @@ struct NousAuth: Sendable {
                 coreLog.info("Nous tokens refreshed")
                 return .success(NousCredentials(accessToken: accessToken,
                                                 refreshToken: tokens.refresh_token ?? credentials.refreshToken))
-            case 400, 401:
-                coreLog.notice("Nous refresh rejected (\(response.statusCode), \(HTTP.errorCode(data) ?? "no code", privacy: .public))")
-                return .failure(.loginExpired(hint: NousProvider.loginHint))
-            case 403 where HTTP.errorCode(data).map(Self.deadGrantCodes.contains) == true:
+            case 400, 401, 403:
+                let code = HTTP.errorCode(data)
+                // A Vercel security checkpoint 403 is not a rejected grant.
+                guard response.statusCode == 401 || code.map(Self.deadGrantCodes.contains) == true else {
+                    return .failure(.unavailable(HTTP.statusMessage(response.statusCode)))
+                }
+                coreLog.notice("Nous refresh rejected (\(response.statusCode))")
                 return .failure(.loginExpired(hint: NousProvider.loginHint))
             case 429:
                 return .failure(.rateLimited(retryAfter: HTTP.retryAfter(response, now: now)))
             default:
-                // A Vercel security checkpoint (non-JSON 403/429) or 5xx is edge trouble, not a
-                // dead grant: keep the credentials.
                 return .failure(.unavailable(HTTP.statusMessage(response.statusCode)))
             }
         }

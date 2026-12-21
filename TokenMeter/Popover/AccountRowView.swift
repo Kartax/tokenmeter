@@ -15,10 +15,10 @@ struct AccountRowView: View {
                     Text("Loading…").font(.caption).foregroundStyle(.secondary)
                 }
             case .ok(let reading):
-                ReadingView(reading: reading, showAll: account.showAllWindows)
+                ReadingView(reading: reading, account: account)
             case .stale(let reading, let note):
                 if let reading {
-                    ReadingView(reading: reading, showAll: account.showAllWindows)
+                    ReadingView(reading: reading, account: account)
                         .opacity(0.45)
                 }
                 StaleLine(takenAt: reading?.takenAt, note: note)
@@ -95,9 +95,9 @@ private struct StaleLine: View {
 /// Quotas as bars with percent used and reset time; Credit balances with an allowance get a bar
 /// from their remaining amount, others stay one line. Only main entries unless the Account shows
 /// all Windows.
-struct ReadingView: View {
+private struct ReadingView: View {
     var reading: Reading
-    var showAll: Bool
+    var account: Account
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -112,8 +112,8 @@ struct ReadingView: View {
         }
     }
 
-    private var quotas: [Quota] { reading.quotas.filter { showAll || $0.window.isMain } }
-    private var credits: [CreditBalance] { reading.credits.filter { showAll || $0.isMain } }
+    private var quotas: [Quota] { reading.quotas.filter { account.showsUsage(isMain: $0.window.isMain) } }
+    private var credits: [CreditBalance] { reading.credits.filter { account.showsUsage(isMain: $0.isMain) } }
 }
 
 private struct QuotaView: View {

@@ -202,6 +202,13 @@ final class CodexProviderTests: XCTestCase {
         XCTAssertNil(result.rotatedCredentials)
     }
 
+    func testInvalidRefreshRequestDoesNotRequireLogin() async {
+        let result = await read(["GET /backend-api/wham/usage": [.status(401)],
+                                 "POST /oauth/token": [.json(#"{"error":"invalid_request"}"#, status: 400)]])
+
+        XCTAssertEqual(result.outcome, .failure(.unavailable("Server returned 400")))
+    }
+
     func testUnauthorizedAgainAfterRefreshIsLoginExpiredButKeepsRotatedTokens() async {
         let result = await read(["GET /backend-api/wham/usage": [.status(401)],
                                  "POST /oauth/token": [refreshed]])

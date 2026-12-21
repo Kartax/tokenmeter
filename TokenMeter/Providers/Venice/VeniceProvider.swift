@@ -35,8 +35,7 @@ struct VeniceProvider: Provider {
                           let balances = body.balances else {
                         return .failure(.unavailable("Unexpected response"))
                     }
-                    let mapped = Self.map(balances, consumptionCurrency: body.consumptionCurrency,
-                                          epochAllocation: body.diemEpochAllocation, now: now)
+                    let mapped = Self.map(body, balances: balances, now: now)
                     return .success(Reading(accountID: account.id, takenAt: now, plan: nil, identity: nil,
                                             quotas: mapped.quotas, credits: mapped.credits))
                 case 401, 403:
@@ -55,12 +54,12 @@ struct VeniceProvider: Provider {
     /// A DIEM epoch quota when the Account stakes DIEM, plus one CreditBalance per reported
     /// balance. `isMain` marks what the next request will charge (DIEM, then the active credit);
     /// the rest stay visible under "Show all Windows".
-    static func map(_ balances: BalanceResponse.Balances, consumptionCurrency: String?,
-                    epochAllocation: FlexibleMoney?, now: Date) -> (quotas: [Quota], credits: [CreditBalance]) {
+    private static func map(_ body: BalanceResponse, balances: BalanceResponse.Balances,
+                            now: Date) -> (quotas: [Quota], credits: [CreditBalance]) {
         var quotas: [Quota] = []
         var credits: [CreditBalance] = []
 
-        if let allocation = epochAllocation?.amount, allocation > 0, let remaining = balances.diem?.amount {
+        if let allocation = body.diemEpochAllocation?.amount, allocation > 0, let remaining = balances.diem?.amount {
             let allocationValue = NSDecimalNumber(decimal: allocation).doubleValue
             let remainingValue = NSDecimalNumber(decimal: remaining).doubleValue
             let used = (allocationValue - remainingValue) / allocationValue * 100
@@ -70,7 +69,7 @@ struct VeniceProvider: Provider {
                 percentUsed: used))
         }
 
-        let active = consumptionCurrency?.uppercased()
+        let active = body.consumptionCurrency?.uppercased()
         var mainAssigned = false
         func isMain(_ currency: String) -> Bool {
             guard active == currency else { return false }
@@ -89,7 +88,11 @@ struct VeniceProvider: Provider {
                                          allowance: nil, currency: CreditBalance.creditsUnit,
                                          renewsAt: nil, isMain: isMain("EARNED_CREDITS")))
         }
-        if let usd = balances.usd?.amount {
+        // Venice encodes an empty USD balance as null. Expose that zero if it is the funding
+        // source when consumption is blocked, or there is no other source to show.
+        let showEmptyUSD = body.canConsume == false && balances.usdIsZero
+            && (active == "USD" || (active == nil && credits.isEmpty && quotas.isEmpty))
+        if let usd = balances.usd?.amount ?? (showEmptyUSD ? 0 : nil) {
             credits.append(CreditBalance(id: "usd", title: "USD credits", remaining: usd,
                                          allowance: nil, currency: "USD",
                                          renewsAt: nil, isMain: isMain("USD")))
@@ -98,6 +101,14 @@ struct VeniceProvider: Provider {
         // Without DIEM, an unmatched consumption currency still gets one main balance to show.
         if !mainAssigned, quotas.isEmpty, let first = credits.indices.first {
             credits[first].isMain = true
+        }
+
+        // canConsume is Account-wide. Don't attribute a block to empty optional balances when a
+        // different source is active. If no source is identified, only attribute it when all are empty.
+        if body.canConsume == false,
+           let blocking = credits.firstIndex(where: { $0.isMain && $0.remaining <= 0 }),
+           mainAssigned || (active == nil && credits.allSatisfy({ $0.remaining <= 0 })) {
+            credits[blocking].blocksUsage = true
         }
         return (quotas, credits)
     }
@@ -119,8 +130,20 @@ struct VeniceProvider: Provider {
         struct Balances: Decodable {
             var diem: FlexibleMoney?
             var usd: FlexibleMoney?
+            let usdIsZero: Bool
             var bundledCredits: FlexibleMoney?
             var earnedCredits: FlexibleMoney?
+
+            private enum CodingKeys: String, CodingKey { case diem, usd, bundledCredits, earnedCredits }
+
+            init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                diem = try container.decodeIfPresent(FlexibleMoney.self, forKey: .diem)
+                usd = try container.decodeIfPresent(FlexibleMoney.self, forKey: .usd)
+                usdIsZero = (try? container.decodeNil(forKey: .usd)) == true
+                bundledCredits = try container.decodeIfPresent(FlexibleMoney.self, forKey: .bundledCredits)
+                earnedCredits = try container.decodeIfPresent(FlexibleMoney.self, forKey: .earnedCredits)
+            }
         }
     }
 }

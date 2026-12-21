@@ -42,10 +42,12 @@ struct CodexAuth: Sendable {
                 return .success(CodexCredentials(accessToken: accessToken,
                                                  refreshToken: tokens.refresh_token ?? credentials.refreshToken,
                                                  idToken: tokens.id_token ?? credentials.idToken))
-            case 400, 401:
-                coreLog.notice("Codex refresh rejected (\(response.statusCode), \(HTTP.errorCode(data) ?? "no code", privacy: .public))")
-                return .failure(.loginExpired(hint: CodexProvider.loginHint))
-            case 403 where HTTP.errorCode(data).map(Self.deadGrantCodes.contains) == true:
+            case 400, 401, 403:
+                let code = HTTP.errorCode(data)
+                guard response.statusCode == 401 || code.map(Self.deadGrantCodes.contains) == true else {
+                    return .failure(.unavailable(HTTP.statusMessage(response.statusCode)))
+                }
+                coreLog.notice("Codex refresh rejected (\(response.statusCode))")
                 return .failure(.loginExpired(hint: CodexProvider.loginHint))
             case 429:
                 return .failure(.rateLimited(retryAfter: HTTP.retryAfter(response, now: now)))

@@ -119,6 +119,130 @@ final class AccountStoreRefreshTests: XCTestCase {
                        .ok(Reading(accountID: account.id, takenAt: clock, quotas: [], credits: [])))
     }
 
+    // MARK: - Menu bar warnings
+
+    private func assertMenuBar(_ store: AccountStore, shows mode: MenuBarStatus.Mode, for accounts: [Account] = [],
+                               file: StaticString = #filePath, line: UInt = #line) {
+        let status = store.menuBarStatus
+        XCTAssertEqual(status.mode, mode, file: file, line: line)
+        XCTAssertEqual(status.accounts.map(\.id), accounts.map(\.id), file: file, line: line)
+    }
+
+    private func usage(_ account: Account, percent: Double, main: Bool = true, resetsAt: Date? = nil) -> Reading {
+        Reading(accountID: account.id, takenAt: clock, quotas: [
+            Quota(window: Window(identity: .session, title: "Session", isMain: main, resetsAt: resetsAt),
+                  percentUsed: percent)
+        ], credits: [])
+    }
+
+    func testMenuBarUsesVisibleConfirmedExhaustionRatherThanRoundedUsageOrNotificationSettings() async {
+        let store = makeStore()
+        let account = addAccount(to: store)
+        store.setNotificationsEnabled(false)
+        store.setNotificationThreshold(.off, for: account.id)
+
+        reader.respond(to: account.id, with: .success(usage(account, percent: 99.9)))
+        await store.refresh(account.id)
+        assertMenuBar(store, shows: .normal)
+
+        reader.respond(to: account.id, with: .success(usage(account, percent: 100, main: false)))
+        await store.refresh(account.id)
+        assertMenuBar(store, shows: .normal)
+
+        store.setShowAllWindows(true, for: account.id)
+        assertMenuBar(store, shows: .limitReached, for: [account])
+        store.setShowAllWindows(false, for: account.id)
+        assertMenuBar(store, shows: .normal)
+    }
+
+    func testMenuBarKeepsLoginWarningAndHintThroughTransientFailuresThenRevealsLimit() async throws {
+        let store = makeStore()
+        let metered = Account(kind: .ollama, label: "Metered")
+        store.add(metered, firstReading: usage(metered, percent: 100))
+        let personal = addAccount(to: store, label: "Personal")
+        let team = addAccount(to: store, label: "Team")
+        assertMenuBar(store, shows: .limitReached, for: [metered])
+
+        reader.respond(to: personal.id, with: .failure(.loginExpired(hint: "Check API key")))
+        await store.refresh(personal.id)
+        try store.signOut(team.id, hint: "Sign in again")
+        assertMenuBar(store, shows: .loginNeedsAttention, for: [personal, team])
+
+        reader.respond(to: personal.id, with: .failure(.unavailable("Timed out")))
+        await store.refresh(personal.id)
+        reader.respond(to: personal.id, with: .failure(.rateLimited(retryAfter: 30)))
+        await store.refresh(personal.id)
+        assertMenuBar(store, shows: .loginNeedsAttention, for: [personal, team])
+        XCTAssertEqual(store.displayState(of: personal), .loginExpired(hint: "Check API key"))
+
+        store.remove(team.id)
+        assertMenuBar(store, shows: .loginNeedsAttention, for: [personal])
+        clock += 30
+        reader.respond(to: personal.id, with: .success(usage(personal, percent: 5)))
+        await store.refresh(personal.id)
+        assertMenuBar(store, shows: .limitReached, for: [metered])
+        store.remove(metered.id)
+        assertMenuBar(store, shows: .normal)
+    }
+
+    func testMenuBarRetainsConfirmedLimitsThroughTransientFailureAndExpiresAtResetOrRenewal() async {
+        let store = makeStore()
+        let timed = addAccount(to: store, label: "Timed quota")
+        let credit = addAccount(to: store, label: "Credit")
+        let untimed = addAccount(to: store, label: "No reset date")
+        let reset = clock + 10
+        let renewal = clock + 20
+        reader.respond(to: timed.id, with: .success(usage(timed, percent: 105, resetsAt: reset)))
+        let optional = CreditBalance(id: "optional", title: "Optional top-up", remaining: 0, allowance: 10,
+                                     currency: "USD", renewsAt: nil, isMain: true)
+        let blocking = CreditBalance(id: "blocking", title: "Spendable", remaining: 0, allowance: 10,
+                                     currency: "USD", renewsAt: renewal, isMain: false, blocksUsage: true)
+        reader.respond(to: credit.id, with: .success(Reading(accountID: credit.id, takenAt: clock,
+                                                              quotas: [], credits: [optional, blocking])))
+        reader.respond(to: untimed.id, with: .success(usage(untimed, percent: 100)))
+        await store.refreshAll(.manual)
+        assertMenuBar(store, shows: .limitReached, for: [timed, untimed])
+        store.setShowAllWindows(true, for: credit.id)
+        assertMenuBar(store, shows: .limitReached, for: [timed, credit, untimed])
+
+        reader.respond(to: timed.id, with: .failure(.unavailable("Timed out")))
+        await store.refresh(timed.id)
+        clock = reset - 1
+        assertMenuBar(store, shows: .limitReached, for: [timed, credit, untimed])
+        XCTAssertEqual(store.menuBarStatus.expirationDelay, 1)
+        clock = reset
+        assertMenuBar(store, shows: .limitReached, for: [credit, untimed])
+        XCTAssertEqual(store.menuBarStatus.nextExpiration, renewal)
+        clock = renewal
+        assertMenuBar(store, shows: .limitReached, for: [untimed])
+        XCTAssertNil(store.menuBarStatus.nextExpiration)
+
+        reader.respond(to: untimed.id, with: .success(usage(untimed, percent: 0)))
+        await store.refresh(untimed.id)
+        assertMenuBar(store, shows: .normal)
+    }
+
+    func testMenuBarDoesNotWarnFromRestoredReadingEvenIfLaunchRefreshFails() async {
+        let first = makeStore()
+        let account = Account(kind: .ollama, label: "Cached")
+        first.add(account, firstReading: usage(account, percent: 100))
+        let signedOut = addAccount(to: first, label: "Signed out")
+        reader.respond(to: signedOut.id, with: .failure(.loginExpired(hint: "Sign in again")))
+        await first.refresh(signedOut.id)
+        assertMenuBar(first, shows: .loginNeedsAttention, for: [signedOut])
+
+        let relaunched = makeStore()
+        assertMenuBar(relaunched, shows: .normal)
+        reader.respond(to: account.id, with: .failure(.unavailable("Server returned 500")))
+        reader.respond(to: signedOut.id, with: .failure(.rateLimited(retryAfter: 30)))
+        await relaunched.refreshAll(.launch)
+        assertMenuBar(relaunched, shows: .normal)
+
+        reader.respond(to: account.id, with: .success(usage(account, percent: 100)))
+        await relaunched.refresh(account.id)
+        assertMenuBar(relaunched, shows: .limitReached, for: [account])
+    }
+
     // MARK: - Notifications
 
     /// Runs `body` while collecting the notifications `AccountStore` posts on `record`.

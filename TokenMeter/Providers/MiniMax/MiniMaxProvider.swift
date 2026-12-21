@@ -95,15 +95,12 @@ struct MiniMaxProvider: Provider {
     /// A failed `base_resp`: authentication errors become `loginExpired`, everything else the
     /// server's own short message.
     private static func apiFailure(status: Int, message: String?) -> ReadingFailure {
-        let text = message ?? "status_code \(status)"
-        let lower = text.lowercased()
-        let authCodes = [401, 403, 1004]
-        let authWords = ["api key", "apikey", "unauthorized", "forbidden", "login", "log in",
-                         "sign in", "authentication", "auth failed", "登录"]
-        if authCodes.contains(status) || authWords.contains(where: { lower.contains($0) }) {
+        switch status {
+        case 401, 403, 1004, 2049, 2057:
             return .loginExpired(hint: loginHint)
+        default:
+            return .unavailable(message ?? "status_code \(status)")
         }
-        return .unavailable(text)
     }
 
     // MARK: - Mapping

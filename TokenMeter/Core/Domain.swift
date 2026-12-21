@@ -98,6 +98,9 @@ struct Account: Identifiable, Equatable, Sendable {
         self.showAllWindows = showAllWindows
         self.claudeConfigDirectory = claudeConfigDirectory
     }
+
+    /// Main usage sources are always visible; secondary sources are opt-in.
+    func showsUsage(isMain: Bool) -> Bool { isMain || showAllWindows }
 }
 
 extension Account: Codable {
@@ -166,6 +169,8 @@ struct CreditBalance: Equatable, Codable, Sendable {
     var currency: String
     var renewsAt: Date?
     var isMain: Bool
+    /// True only when the Provider confirms this balance is blocking usage.
+    var blocksUsage: Bool? = nil
 
     /// `currency` of a balance counted in Provider credits rather than money (e.g. Codex credits).
     static let creditsUnit = "credits"

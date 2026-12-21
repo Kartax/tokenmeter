@@ -5,8 +5,8 @@ struct DeepSeekCredentials: Codable, Equatable, Sendable {
     var apiKey: String
 }
 
-/// Reads `GET /user/balance`: one CreditBalance per currency DeepSeek reports. A balance of zero
-/// is real when `is_available` is false, so the balances are mapped either way.
+/// Reads `GET /user/balance`: one CreditBalance per currency DeepSeek reports. `is_available`
+/// indicates whether the user's balance is sufficient for API calls, not whether the key works.
 /// See https://api-docs.deepseek.com/api/get-user-balance
 struct DeepSeekProvider: Provider {
     static let defaultBaseURL = URL(string: "https://api.deepseek.com")!
@@ -54,13 +54,13 @@ struct DeepSeekProvider: Provider {
         body.balanceInfos.enumerated().map { index, info in
             CreditBalance(id: info.currency.lowercased(), title: "\(info.currency) balance",
                           remaining: info.total, allowance: nil, currency: info.currency,
-                          renewsAt: nil, isMain: index == 0)
+                          renewsAt: nil, isMain: index == 0,
+                          blocksUsage: body.isAvailable == false && info.total <= 0 ? true : nil)
         }
     }
 
     struct BalanceResponse: Decodable {
-        /// Decoded for completeness; balances are mapped whether or not the key is usable.
-        var isAvailable: Bool
+        var isAvailable: Bool?
         var balanceInfos: [BalanceInfo]
 
         enum CodingKeys: String, CodingKey {
@@ -70,7 +70,7 @@ struct DeepSeekProvider: Provider {
 
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            isAvailable = (try? container.decode(Bool.self, forKey: .isAvailable)) ?? true
+            isAvailable = try? container.decodeIfPresent(Bool.self, forKey: .isAvailable)
             let raw = try container.decodeIfPresent([Lenient<RawBalanceInfo>].self, forKey: .balanceInfos) ?? []
             balanceInfos = raw.compactMap(\.value?.balance)
         }

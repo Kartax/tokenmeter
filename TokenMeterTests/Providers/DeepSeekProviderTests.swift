@@ -63,7 +63,7 @@ final class DeepSeekProviderTests: XCTestCase {
         }
     }
 
-    func testUnavailableBalanceStillMapsZero() async throws {
+    func testUnavailableBalanceMapsZeroWithBlockingEvidence() async throws {
         let reading = try await read([
             "GET /user/balance": .fixture("deepseek-balance-unavailable"),
         ]).get()
@@ -71,8 +71,21 @@ final class DeepSeekProviderTests: XCTestCase {
         XCTAssertEqual(reading.quotas, [])
         XCTAssertEqual(reading.credits, [
             CreditBalance(id: "usd", title: "USD balance", remaining: 0,
-                          allowance: nil, currency: "USD", renewsAt: nil, isMain: true),
+                          allowance: nil, currency: "USD", renewsAt: nil, isMain: true,
+                          blocksUsage: true),
         ])
+    }
+
+    func testZeroBalanceDoesNotBlockWithoutProviderConfirmation() async throws {
+        for availability in ["", #""is_available":true,"#] {
+            let reading = try await read(["GET /user/balance": .json("""
+                {\(availability)"balance_infos":[{"currency":"USD","total_balance":"0.00"}]}
+                """)]).get()
+
+            let credit = try XCTUnwrap(reading.credits.first)
+            XCTAssertEqual(credit.remaining, 0)
+            XCTAssertNil(credit.blocksUsage)
+        }
     }
 
     func testRequestUsesBearerTokenAndDeepSeekHost() async throws {

@@ -148,6 +148,23 @@ final class CursorProviderTests: XCTestCase {
         XCTAssertEqual(result, .failure(.loginExpired(hint: CursorProvider.loginHint)))
     }
 
+    func testOnlyConfirmedRefreshRejectionRequiresLogin() async {
+        let expired = jwt(expiringAt: now.addingTimeInterval(-60))
+        let credentials = CursorCredentials(accessToken: expired, refreshToken: "test-refresh-token")
+        let cases: [(HTTPStub.Response, ReadingFailure)] = [
+            (.json(#"{"error":"invalid_grant"}"#, status: 400), .loginExpired(hint: CursorProvider.loginHint)),
+            (.json(#"{"error":"invalid_request"}"#, status: 400), .unavailable("Server returned 400")),
+            (.status(403), .unavailable("Server returned 403")),
+            (.json(#"{"shouldLogout":false}"#), .unavailable("Unexpected response")),
+        ]
+        for (response, failure) in cases {
+            let result = await CursorProvider().read(
+                account: account, credentials: credentials,
+                session: HTTPStub.session(["POST /oauth/token": response]), now: now)
+            XCTAssertEqual(result.outcome, .failure(failure))
+        }
+    }
+
     /// A minimal unsigned JWT whose only meaningful claim is `exp`.
     private func jwt(expiringAt date: Date) -> String {
         let payload = try! JSONSerialization.data(withJSONObject: ["exp": date.timeIntervalSince1970])

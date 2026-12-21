@@ -31,3 +31,11 @@ _Avoid_: Budget, funds, spend
 **Reading**:
 The Quotas and Credit balance fetched for one Account at one moment, with the time they were taken.
 _Avoid_: Snapshot, status, sample
+
+**Login needs attention**:
+An **Account** whose missing, expired, revoked or rejected credentials prevent TokenMeter from taking a **Reading**.
+_Avoid_: Login expired (unless expiry is known)
+
+**Limit reached**:
+A **Quota** at 100% used or higher, or an empty **Credit balance** that the **Provider** reports is blocking usage.
+_Avoid_: Near limit, rate limited

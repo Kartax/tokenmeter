@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Observation
 import UserNotifications
 
 /// Sends the notifications decided in Core (seam B) and owns the permission request: the
@@ -79,14 +80,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settingsWindow: NSWindow?
     private let store = AccountStore()
     private let router = SettingsRouter()
+    private var menuBarExpirationTask: Task<Void, Never>?
 
-    /// Static cloud/usage mark; a template image so the system tints it for light/dark menu bars.
-    private static let icon: NSImage? = {
+    /// Keep the original cloud/usage mark when there is no confirmed warning.
+    private static let normalIcon: NSImage? = {
         let image = NSImage(named: "StatusIcon")
         image?.isTemplate = true
         image?.accessibilityDescription = "TokenMeter"
         return image
     }()
+
+    private static let loginIcon = warningIcon(withLoginBadge: true)
+    private static let limitIcon = warningIcon(withLoginBadge: false)
+
+    /// Draw both variants on the normal asset's 18-point canvas, in template alpha.
+    private static func warningIcon(withLoginBadge: Bool) -> NSImage {
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { bounds in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            let cloud = CGMutablePath()
+            cloud.move(to: CGPoint(x: 5, y: 5))
+            cloud.addCurve(to: CGPoint(x: 5, y: 12.5),
+                           control1: CGPoint(x: 0.1, y: 5), control2: CGPoint(x: 0.1, y: 12.5))
+            cloud.addCurve(to: CGPoint(x: 14.1, y: 11.6),
+                           control1: CGPoint(x: 6.7, y: 17.4), control2: CGPoint(x: 13.9, y: 16.8))
+            cloud.addCurve(to: CGPoint(x: 13.4, y: 5),
+                           control1: CGPoint(x: 18.4, y: 11.2), control2: CGPoint(x: 17.7, y: 5))
+            cloud.closeSubpath()
+
+            context.setFillColor(gray: 0, alpha: 1)
+            context.setStrokeColor(gray: 0, alpha: 1)
+            context.setLineWidth(1.5)
+            context.setLineJoin(.round)
+            context.saveGState()
+            if withLoginBadge {
+                // Leave a transparent gutter so the badge doesn't merge with the cloud.
+                context.addRect(bounds)
+                context.addEllipse(in: CGRect(x: 8.5, y: 0.5, width: 9.5, height: 9.5))
+                context.clip(using: .evenOdd)
+            } else {
+                context.saveGState()
+                context.clip(to: CGRect(x: 0, y: 0, width: 18, height: 10))
+                context.addPath(cloud)
+                context.fillPath()
+                context.restoreGState()
+            }
+            context.addPath(cloud)
+            context.strokePath()
+            context.restoreGState()
+
+            if withLoginBadge {
+                context.addEllipse(in: CGRect(x: 9.5, y: 1.5, width: 7.5, height: 7.5))
+                // Punch the stem and dot out of the badge for contrast in either appearance.
+                context.addRect(CGRect(x: 12.5, y: 5, width: 1.5, height: 2.5))
+                context.addEllipse(in: CGRect(x: 12.5, y: 2.9, width: 1.5, height: 1.5))
+                context.fillPath(using: .evenOdd)
+            }
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         router.showWindow = { [weak self] in self?.openSettings() }
@@ -102,6 +155,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationWillTerminate(_ notification: Notification) {
+        menuBarExpirationTask?.cancel()
         appLog.info("TokenMeter terminating")
     }
 
@@ -109,10 +163,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func setupStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = Self.icon
         item.button?.target = self
         item.button?.action = #selector(togglePopover(_:))
         statusItem = item
+        observeMenuBarStatus()
 
         let popover = NSPopover()
         // `.transient` closes on outside clicks; NSPopover closes on Escape itself.
@@ -124,6 +178,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onQuit: { NSApplication.shared.terminate(nil) }
         ).environment(router))
         self.popover = popover
+    }
+
+    private func observeMenuBarStatus() {
+        let status = withObservationTracking {
+            store.menuBarStatus
+        } onChange: { [weak self] in
+            // Observation fires before the mutation and tracks only one change.
+            Task { @MainActor in self?.observeMenuBarStatus() }
+        }
+        updateMenuBarStatus(status)
+    }
+
+    private func updateMenuBarStatus(_ status: MenuBarStatus) {
+        guard let button = statusItem.button else { return }
+        let image: NSImage?
+        let name: String
+        switch status.mode {
+        case .normal:
+            image = Self.normalIcon
+            name = "TokenMeter"
+        case .loginNeedsAttention:
+            image = Self.loginIcon
+            name = "Login needs attention: \(status.accounts.map(\.label).joined(separator: ", "))"
+        case .limitReached:
+            image = Self.limitIcon
+            name = "Limit reached: \(status.accounts.map(\.label).joined(separator: ", "))"
+        }
+        button.image = image
+        button.toolTip = name
+        button.setAccessibilityLabel(name)
+
+        menuBarExpirationTask?.cancel()
+        menuBarExpirationTask = nil
+        guard let delay = status.expirationDelay else { return }
+        menuBarExpirationTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            // Time changed, not the store. Leave the existing one-shot observer armed.
+            self.updateMenuBarStatus(self.store.menuBarStatus)
+        }
     }
 
     @objc private func togglePopover(_ sender: NSStatusBarButton) {

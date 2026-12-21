@@ -157,9 +157,15 @@ final class ZaiProviderTests: XCTestCase {
         XCTAssertEqual(result, .failure(.unavailable("Server returned 500")))
     }
 
-    func testBodyCodeErrorWithHTTP200IsUnavailable() async {
+    func testInvalidAPIKeyBodyCodeWithHTTP200IsLoginExpired() async {
         let result = await read([quotaPath: .fixture("zai-code-error")])
 
-        XCTAssertEqual(result, .failure(.unavailable("Invalid API key")))
+        XCTAssertEqual(result, .failure(.loginExpired(hint: "Check API key")))
+    }
+
+    func testNonAuthenticationBodyErrorWithHTTP200IsUnavailable() async {
+        let result = await read([quotaPath: .json(#"{"code":1234,"success":false,"msg":"Network error"}"#)])
+
+        XCTAssertEqual(result, .failure(.unavailable("Network error")))
     }
 }

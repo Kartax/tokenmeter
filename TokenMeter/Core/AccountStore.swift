@@ -19,6 +19,8 @@ final class AccountStore {
         didSet { persistReadings() }
     }
     private(set) var failures: [UUID: ReadingFailure] = [:]
+    /// Confirmed login problems survive inconclusive failures until a Reading succeeds.
+    private var loginHints: [UUID: String] = [:]
     /// Accounts with a fetch in flight; a refresh of one of these is never duplicated.
     private(set) var refreshing: Set<UUID> = []
     /// Accounts whose Reading was restored from the last session and not refreshed since.
@@ -94,11 +96,48 @@ final class AccountStore {
     var isRefreshing: Bool { !refreshing.isEmpty }
 
     func displayState(of account: Account) -> AccountDisplayState {
+        if let hint = loginHints[account.id] { return .loginExpired(hint: hint) }
         let reading = readings[account.id], failure = failures[account.id]
         if failure == nil, let reading, restored.contains(account.id) {
             return .stale(reading, note: "From last session")
         }
         return AccountDisplayState(lastReading: reading, lastFailure: failure)
+    }
+
+    /// Only confirmed, visible usage contributes; login problems always take priority.
+    var menuBarStatus: MenuBarStatus {
+        let loginAccounts = accounts.filter { loginHints[$0.id] != nil }
+        if !loginAccounts.isEmpty {
+            return MenuBarStatus(mode: .loginNeedsAttention, accounts: loginAccounts)
+        }
+
+        let time = now()
+        var affected: [Account] = []
+        var nextExpiration: Date?
+        for account in accounts {
+            guard !restored.contains(account.id), let reading = readings[account.id] else { continue }
+            var reached = false
+            func includeLimit(until expiration: Date?) {
+                if let expiration {
+                    guard expiration > time else { return }
+                    if nextExpiration.map({ expiration < $0 }) ?? true {
+                        nextExpiration = expiration
+                    }
+                }
+                reached = true
+            }
+            for quota in reading.quotas where quota.limitReached && account.showsUsage(isMain: quota.window.isMain) {
+                includeLimit(until: quota.window.resetsAt)
+            }
+            for credit in reading.credits where credit.blocksUsage == true && credit.remaining <= 0
+                && account.showsUsage(isMain: credit.isMain) {
+                includeLimit(until: credit.renewsAt)
+            }
+            if reached { affected.append(account) }
+        }
+        guard !affected.isEmpty else { return MenuBarStatus(mode: .normal, accounts: []) }
+        return MenuBarStatus(mode: .limitReached, accounts: affected, nextExpiration: nextExpiration,
+                             expirationDelay: nextExpiration?.timeIntervalSince(time))
     }
 
     // MARK: - Account management
@@ -149,6 +188,8 @@ final class AccountStore {
         accounts.removeAll { $0.id == id }
         readings[id] = nil
         failures[id] = nil
+        loginHints[id] = nil
+        restored.remove(id)
         backOffUntil[id] = nil
         let removed = notifiedKeys.filter { $0.accountID == id }
         if !removed.isEmpty {
@@ -165,6 +206,7 @@ final class AccountStore {
         guard let account = accounts.first(where: { $0.id == id }) else { return }
         try readerFor(account.kind)?.deleteSecrets(for: account)
         readings[id] = nil
+        loginHints[id] = hint
         failures[id] = .loginExpired(hint: hint)
         persist()
         coreLog.info("Signed out Account \(id, privacy: .public)")
@@ -184,8 +226,10 @@ final class AccountStore {
             }
             readings[id] = reading
             restored.remove(id)
+            loginHints[id] = nil
             failures[id] = nil
         case .failure(let failure):
+            if case .loginExpired(let hint) = failure { loginHints[id] = hint }
             failures[id] = failure
             if case .rateLimited(let retryAfter) = failure {
                 backOffUntil[id] = now() + (retryAfter ?? Self.defaultBackOff)
@@ -299,6 +343,19 @@ final class AccountStore {
         let readings = accounts.compactMap { readings[$0.id] }
         config.update { $0.readings = readings }
     }
+}
+
+/// The active menu-bar warning and only the Accounts contributing to it.
+struct MenuBarStatus {
+    enum Mode: Equatable {
+        case normal, loginNeedsAttention, limitReached
+    }
+
+    let mode: Mode
+    let accounts: [Account]
+    var nextExpiration: Date?
+    /// Delay calculated against the same clock reading as the warning.
+    var expirationDelay: TimeInterval?
 }
 
 /// What started a refresh of all Accounts.

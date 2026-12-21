@@ -175,6 +175,13 @@ final class NousProviderTests: XCTestCase {
         XCTAssertNil(result.rotatedCredentials)
     }
 
+    func testInvalidRefreshRequestDoesNotRequireLogin() async {
+        let result = await read(["GET /api/oauth/account": [.status(401)],
+                                 "POST /api/oauth/token": [.json(#"{"error":"invalid_request"}"#, status: 400)]])
+
+        XCTAssertEqual(result.outcome, .failure(.unavailable("Server returned 400")))
+    }
+
     func testDeadGrantCodeNearExpiryIsLoginExpiredWithoutARequest() async {
         let result = await read(["POST /api/oauth/token": [.fixture("nous-refresh-reused", status: 400)]],
                                 credentials: credentials(expiresIn: 60))

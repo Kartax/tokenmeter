@@ -98,6 +98,22 @@ final class AntigravityProviderTests: XCTestCase {
         XCTAssertEqual(modelsRequest.value(forHTTPHeaderField: "Authorization"), "Bearer fresh-access-token")
     }
 
+    func testOnlyConfirmedRefreshRejectionRequiresLogin() async {
+        let credentials = AntigravityCredentials(accessToken: "", refreshToken: "test-refresh-token",
+                                                 clientID: "file-client-id", clientSecret: "file-client-secret")
+        let cases: [(HTTPStub.Response, ReadingFailure)] = [
+            (.json(#"{"error":"invalid_grant"}"#, status: 400),
+             .loginExpired(hint: AntigravityProvider.loginHint)),
+            (.status(403), .unavailable("Server returned 403")),
+        ]
+        for (response, failure) in cases {
+            let result = await AntigravityProvider().read(
+                account: account, credentials: credentials,
+                session: HTTPStub.session(["POST /token": response]), now: now)
+            XCTAssertEqual(result.outcome, .failure(failure))
+        }
+    }
+
     func testExpiredCredentialsWithoutClientPairAreLoginExpired() async {
         let expired = AntigravityCredentials(accessToken: "stale-access-token",
                                              refreshToken: "test-refresh-token",

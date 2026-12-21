@@ -216,11 +216,16 @@ struct CursorProvider: Provider {
                 }
                 guard let token = (object["access_token"] as? String)?
                     .trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty else {
-                    return .failure(.loginExpired(hint: Self.loginHint))
+                    return .failure(.unavailable("Unexpected response"))
                 }
                 return .success(token)
-            case 400, 401, 403:
+            case 401:
                 return .failure(.loginExpired(hint: Self.loginHint))
+            case 400, 403:
+                if HTTP.errorCode(data) == "invalid_grant" {
+                    return .failure(.loginExpired(hint: Self.loginHint))
+                }
+                return .failure(.unavailable(HTTP.statusMessage(response.statusCode)))
             case 429:
                 return .failure(.rateLimited(retryAfter: HTTP.retryAfter(response, now: now)))
             default:

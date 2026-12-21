@@ -116,6 +116,24 @@ final class CopilotProviderTests: XCTestCase {
         XCTAssertEqual(reading.credits.first?.percentUsed ?? -1, 100, accuracy: 0.001)
     }
 
+    func testExhaustedCreditsRequireExplicitDenialOfOverageToBlockUsage() async throws {
+        let cases: [(String, Bool?)] = [
+            (#","overage_permitted":false"#, true),
+            (#","overage_permitted":true"#, nil),
+            ("", nil),
+        ]
+        for (overage, blocksUsage) in cases {
+            let reading = try await read(["GET /copilot_internal/user": .json("""
+                {"copilot_plan":"pro","quota_reset_date":"2026-11-01","quota_snapshots":{"premium_interactions":
+                  {"entitlement":300,"quota_remaining":0\(overage)}}}
+                """)]).outcome.get()
+
+            let credit = try XCTUnwrap(reading.credits.first)
+            XCTAssertEqual(credit.remaining, 0)
+            XCTAssertEqual(credit.blocksUsage, blocksUsage)
+        }
+    }
+
     // MARK: - Failures
 
     func testUnexpectedBodyIsUnavailable() async {
